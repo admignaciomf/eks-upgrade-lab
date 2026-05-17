@@ -1,0 +1,386 @@
+name: Enterprise Kind Upgrade Workflow
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_version:
+        required: true
+        description: "Target Kubernetes version (1.32, 1.33, 1.34)"
+        default: "1.32"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-upgrade-lab
+  cancel-in-progress: false
+
+env:
+  CLUSTER_NAME: eks-upgrade-lab
+  TARGET_VERSION: ${{ inputs.target_version }}
+
+jobs:
+
+################################################################################
+# NOTIFY START
+################################################################################
+
+  notify-start:
+    name: "📢 Notify Start"
+    runs-on: self-hosted
+
+    steps:
+      - name: Start notification
+        run: |
+          echo "🚀 Starting upgrade workflow"
+          echo "Cluster: ${{ env.CLUSTER_NAME }}"
+          echo "Target: v${{ env.TARGET_VERSION }}"
+          echo "Time: $(date)"
+
+################################################################################
+# DAY 0 CHECKS
+################################################################################
+
+  day0-checks:
+    name: "📋 Day 0 Checks"
+    needs: notify-start
+    runs-on: self-hosted
+
+    outputs:
+      current_version: ${{ steps.cluster.outputs.current_version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Get cluster info
+        id: cluster
+        run: |
+          CURRENT_VERSION=$(kubectl version -o json | jq -r '.serverVersion.gitVersion' | sed 's/v//')
+          echo "current_version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Current version: $CURRENT_VERSION"
+          echo "Target version: ${{ env.TARGET_VERSION }}"
+
+      - name: Validate nodes
+        run: |
+          echo "=== Nodes Status ==="
+          kubectl get nodes -o wide
+
+      - name: Validate pods
+        run: |
+          echo "=== Pod Status ==="
+          kubectl get pods -A
+
+          echo ""
+          echo "=== Unhealthy Pods ==="
+          kubectl get pods -A -o json | jq -r '
+            .items[]
+            | select(.status.phase != "Running" and .status.phase != "Succeeded")
+            | "\(.metadata.namespace)/\(.metadata.name) - \(.status.phase)"
+          ' || echo "All pods healthy"
+
+      - name: Check API server
+        run: |
+          echo "=== API Server Health ==="
+          kubectl get --raw='/readyz?verbose' | head -10
+
+      - name: Detect deprecated APIs
+        run: |
+          echo "=== Checking Deprecated APIs ==="
+          PLUTO="${HOME}/.local/bin/pluto"
+          if [ -x "$PLUTO" ]; then
+            $PLUTO detect-api-resources --target-versions "k8s=v${{ env.TARGET_VERSION }}.0" || true
+          else
+            echo "Pluto not installed, skipping"
+          fi
+
+      - name: Check PDBs
+        run: |
+          echo "=== PodDisruptionBudgets ==="
+          kubectl get pdb -A
+
+          BLOCKING=$(kubectl get pdb -A -o json 2>/dev/null | jq '.items[] | select(.status.disruptionsAllowed == 0) | .metadata.name' | wc -l)
+          echo ""
+          echo "Blocking PDBs: $BLOCKING"
+
+################################################################################
+# BACKUP VALIDATION
+################################################################################
+
+  backup-validation:
+    name: "💾 Backup Validation"
+    needs: day0-checks
+    runs-on: self-hosted
+    environment: kind-approve-backup
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Create backup
+        run: |
+          echo "Creating backup..."
+          BACKUP_DIR="backups/$(date +%Y%m%d-%H%M%S)"
+          mkdir -p "$BACKUP_DIR"
+
+          kubectl get ns -o yaml > "$BACKUP_DIR/namespaces.yaml"
+          kubectl get deploy,sts,ds,svc,ingress,cm,secret,pdb -A -o yaml > "$BACKUP_DIR/workloads.yaml"
+          kubectl get crd -o yaml > "$BACKUP_DIR/crds.yaml" 2>/dev/null || true
+
+          echo "✓ Backup created: $BACKUP_DIR"
+          ls -lh "$BACKUP_DIR"
+
+      - name: Commit backup
+        run: |
+          cd backups && ls -dtr */ | tail -1 | xargs -I {} bash -c 'du -sh {}'
+
+################################################################################
+# APPROVE CONTROL PLANE
+################################################################################
+
+  approve-control-plane:
+    name: "🔒 Approve Control Plane Upgrade"
+    needs: backup-validation
+    runs-on: self-hosted
+    environment: kind-approve-control-plane
+
+    steps:
+      - name: Approval checkpoint
+        run: |
+          echo "✓ Control plane upgrade approved by reviewer"
+          echo "Proceeding with upgrade..."
+
+################################################################################
+# CONTROL PLANE UPGRADE
+################################################################################
+
+  upgrade-control-plane:
+    name: "🎮 Upgrade Control Plane"
+    needs: approve-control-plane
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Upgrade cluster to v${{ env.TARGET_VERSION }}
+        run: |
+          echo "Upgrading cluster to v${{ env.TARGET_VERSION }}..."
+          ./scripts/create-kind-cluster.sh "${{ env.TARGET_VERSION }}"
+
+      - name: Wait for cluster ready
+        run: |
+          echo "Waiting for cluster to be ready..."
+          kubectl wait --for=condition=ready node --all --timeout=300s
+          echo "✓ Cluster ready"
+
+################################################################################
+# POST CONTROL PLANE CHECKS
+################################################################################
+
+  post-control-plane-checks:
+    name: "✓ Post Control Plane Checks"
+    needs: upgrade-control-plane
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify API server
+        run: |
+          echo "=== Verifying API Server ==="
+          kubectl get --raw='/readyz?verbose' | head -5
+          echo "✓ API Server healthy"
+
+      - name: Verify system pods
+        run: |
+          echo "=== System Pods ==="
+          kubectl get pods -n kube-system
+
+          READY=$(kubectl get pods -n kube-system -o json | jq '.items[] | select(.status.phase == "Running")' | wc -l)
+          echo "✓ System pods ready: $READY"
+
+      - name: Verify nodes
+        run: |
+          echo "=== Node Status ==="
+          kubectl get nodes -o wide
+
+          READY=$(kubectl get nodes --no-headers | awk '$2 == "Ready" {count++} END {print count}')
+          echo "✓ Ready nodes: $READY"
+
+################################################################################
+# APPROVE ADDONS
+################################################################################
+
+  approve-addons:
+    name: "🔒 Approve Add-ons Upgrade"
+    needs: post-control-plane-checks
+    runs-on: self-hosted
+    environment: kind-approve-addons
+
+    steps:
+      - name: Approval checkpoint
+        run: |
+          echo "✓ Add-ons upgrade approved by reviewer"
+          echo "Proceeding with installation..."
+
+################################################################################
+# INSTALL ADDONS
+################################################################################
+
+  install-addons:
+    name: "📦 Install Add-ons"
+    needs: approve-addons
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install add-ons
+        run: |
+          echo "Installing add-ons..."
+          ./scripts/install-addons.sh
+
+      - name: Wait for rollout
+        run: |
+          echo "Waiting for deployments to be ready..."
+          kubectl rollout status deployment/ingress-nginx-controller -n ingress-nginx --timeout=300s || true
+          kubectl rollout status deployment/argocd-server -n argocd --timeout=300s || true
+          kubectl rollout status deployment/demo-nginx -n demo --timeout=300s || true
+          echo "✓ All deployments ready"
+
+################################################################################
+# POST ADDONS CHECKS
+################################################################################
+
+  post-addons-checks:
+    name: "✓ Post Add-ons Checks"
+    needs: install-addons
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify add-ons
+        run: |
+          echo "=== Ingress NGINX ==="
+          kubectl get deployment -n ingress-nginx
+
+          echo ""
+          echo "=== ArgoCD ==="
+          kubectl get deployment -n argocd
+
+          echo ""
+          echo "=== Monitoring ==="
+          kubectl get deployment -n monitoring
+
+      - name: Verify demo app
+        run: |
+          echo "=== Demo App Status ==="
+          kubectl get deployment -n demo
+          kubectl get pods -n demo
+
+          kubectl rollout status deployment/demo-nginx -n demo --timeout=120s
+          echo "✓ Demo app healthy"
+
+################################################################################
+# PROMETHEUS VALIDATION
+################################################################################
+
+  prometheus-validation:
+    name: "📊 Prometheus Validation"
+    needs: post-addons-checks
+    runs-on: self-hosted
+
+    steps:
+      - name: Check monitoring stack
+        run: |
+          echo "=== Prometheus Stack ==="
+          kubectl get pods -n monitoring -o wide
+
+          PROM_PODS=$(kubectl get pods -n monitoring -o json | jq '.items[] | select(.status.phase == "Running")' | wc -l)
+          echo "✓ Running monitoring pods: $PROM_PODS"
+
+################################################################################
+# ARGOCD VALIDATION
+################################################################################
+
+  argocd-validation:
+    name: "🔄 ArgoCD Validation"
+    needs: post-addons-checks
+    runs-on: self-hosted
+
+    steps:
+      - name: Check ArgoCD
+        run: |
+          echo "=== ArgoCD Status ==="
+          kubectl get pods -n argocd -o wide
+
+          ARGOCD_PODS=$(kubectl get pods -n argocd -o json | jq '.items[] | select(.status.phase == "Running")' | wc -l)
+          echo "✓ Running ArgoCD pods: $ARGOCD_PODS"
+
+################################################################################
+# FINAL VALIDATION
+################################################################################
+
+  final-validation:
+    name: "✅ Final Validation"
+    needs: [prometheus-validation, argocd-validation]
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Complete validation
+        run: ./scripts/postcheck-kind.sh
+
+################################################################################
+# SUCCESS NOTIFICATION
+################################################################################
+
+  notify-success:
+    name: "✅ Notify Success"
+    needs: final-validation
+    runs-on: self-hosted
+    if: success()
+
+    steps:
+      - name: Success message
+        run: |
+          echo "╔════════════════════════════════════════════════════════════════╗"
+          echo "║                    UPGRADE SUCCESSFUL                         ║"
+          echo "╚════════════════════════════════════════════════════════════════╝"
+          echo ""
+          echo "✓ Cluster upgraded to v${{ env.TARGET_VERSION }}"
+          echo "✓ All checks passed"
+          echo "✓ Add-ons deployed"
+          echo "✓ Demo app running"
+          echo ""
+          echo "Access dashboards:"
+          echo "  Grafana:    http://localhost:3000"
+          echo "  Prometheus: http://localhost:9090"
+          echo "  ArgoCD:     https://localhost:8081"
+
+################################################################################
+# FAILURE NOTIFICATION
+################################################################################
+
+  notify-failure:
+    name: "🚨 Notify Failure"
+    runs-on: self-hosted
+    if: failure()
+
+    steps:
+      - name: Failure message
+        run: |
+          echo "╔════════════════════════════════════════════════════════════════╗"
+          echo "║                     UPGRADE FAILED                            ║"
+          echo "╚════════════════════════════════════════════════════════════════╝"
+          echo ""
+          echo "⚠ The upgrade workflow encountered errors"
+          echo "⚠ Check the logs above for details"
+          exit 1

@@ -1,0 +1,90 @@
+{
+  "dashboard": {
+    "title": "EKS Lab - Cluster Overview",
+    "tags": ["kubernetes", "upgrade-lab"],
+    "timezone": "browser",
+    "panels": [
+      {
+        "title": "Kubernetes Version",
+        "type": "stat",
+        "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+        "targets": [
+          {
+            "expr": "kubernetes_build_info{job=\"kube-apiserver\"} * 1",
+            "refId": "A"
+          }
+        ]
+      },
+      {
+        "title": "Nodes Status",
+        "type": "stat",
+        "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+        "targets": [
+          {
+            "expr": "count(kube_node_status_condition{condition=\"Ready\",status=\"true\"})",
+            "refId": "A",
+            "legendFormat": "Ready"
+          }
+        ]
+      },
+      {
+        "title": "Cluster CPU Usage",
+        "type": "gauge",
+        "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+        "targets": [
+          {
+            "expr": "sum(rate(container_cpu_usage_seconds_total{pod!=\"\"}[5m])) / sum(kube_node_status_allocatable{resource=\"cpu\"}) * 100",
+            "refId": "A"
+          }
+        ],
+        "options": {
+          "orientation": "auto",
+          "min": 0,
+          "max": 100
+        }
+      },
+      {
+        "title": "Cluster Memory Usage",
+        "type": "gauge",
+        "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+        "targets": [
+          {
+            "expr": "sum(container_memory_usage_bytes{pod!=\"\"}) / sum(kube_node_status_allocatable{resource=\"memory\"}) * 100",
+            "refId": "A"
+          }
+        ],
+        "options": {
+          "orientation": "auto",
+          "min": 0,
+          "max": 100
+        }
+      },
+      {
+        "title": "Pod Count by Namespace",
+        "type": "piechart",
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+        "targets": [
+          {
+            "expr": "count by (namespace) (kube_pod_info)",
+            "refId": "A"
+          }
+        ]
+      },
+      {
+        "title": "Deployment Status",
+        "type": "table",
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+        "targets": [
+          {
+            "expr": "kube_deployment_status_replicas_available / kube_deployment_spec_replicas",
+            "format": "table",
+            "instant": true,
+            "refId": "A"
+          }
+        ]
+      }
+    ],
+    "version": 1,
+    "refresh": "30s"
+  }
+}

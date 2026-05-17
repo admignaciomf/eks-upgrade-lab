@@ -1,0 +1,89 @@
+name: Kind Upgrade Lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_version:
+        required: true
+        default: "1.32"
+        description: "Target Kubernetes version: 1.32, 1.33 or 1.34"
+
+concurrency:
+  group: kind-upgrade-lab
+  cancel-in-progress: false
+
+jobs:
+  day0-checks:
+    name: Day 0 checks
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Day 0 checks
+        run: |
+          ./scripts/day0-checks-kind.sh "${{ inputs.target_version }}"
+
+  backup:
+    name: Backup
+    needs: day0-checks
+    runs-on: self-hosted
+    environment: lab-approve-backup
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Backup
+        run: |
+          ./scripts/backup-kind.sh
+
+  approve-upgrade:
+    name: Approve upgrade
+    needs: backup
+    runs-on: self-hosted
+    environment: lab-approve-upgrade
+
+    steps:
+      - run: echo "Upgrade approved"
+
+  upgrade:
+    name: Upgrade Kind cluster
+    needs: approve-upgrade
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Upgrade
+        run: |
+          ./scripts/create-kind-cluster.sh "${{ inputs.target_version }}"
+
+  install-addons:
+    name: Install add-ons
+    needs: upgrade
+    runs-on: self-hosted
+    environment: lab-approve-addons
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install add-ons
+        run: |
+          ./scripts/install-addons.sh
+
+  postcheck:
+    name: Postcheck
+    needs: install-addons
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Postcheck
+        run: |
+          ./scripts/postcheck-kind.sh

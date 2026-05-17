@@ -1,0 +1,101 @@
+{
+  "dashboard": {
+    "title": "EKS Lab - Demo App Monitoring",
+    "tags": ["kubernetes", "demo-app", "nginx"],
+    "timezone": "browser",
+    "panels": [
+      {
+        "title": "Demo NGINX - Pod Status",
+        "type": "stat",
+        "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+        "targets": [
+          {
+            "expr": "count(kube_pod_status_phase{namespace=\"demo\",phase=\"Running\"})",
+            "refId": "A",
+            "legendFormat": "Running Pods"
+          }
+        ]
+      },
+      {
+        "title": "Demo App - Ready Replicas",
+        "type": "gauge",
+        "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+        "targets": [
+          {
+            "expr": "kube_deployment_status_replicas_ready{namespace=\"demo\",deployment=\"demo-nginx\"}",
+            "refId": "A"
+          }
+        ],
+        "options": {
+          "min": 0,
+          "max": 3
+        }
+      },
+      {
+        "title": "Demo App - Desired Replicas",
+        "type": "stat",
+        "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+        "targets": [
+          {
+            "expr": "kube_deployment_spec_replicas{namespace=\"demo\",deployment=\"demo-nginx\"}",
+            "refId": "A"
+          }
+        ]
+      },
+      {
+        "title": "Pod Restart Count",
+        "type": "stat",
+        "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+        "targets": [
+          {
+            "expr": "sum(kube_pod_container_status_restarts_total{namespace=\"demo\"})",
+            "refId": "A"
+          }
+        ]
+      },
+      {
+        "title": "CPU Usage - Demo NGINX Pods",
+        "type": "timeseries",
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+        "targets": [
+          {
+            "expr": "rate(container_cpu_usage_seconds_total{namespace=\"demo\",pod=~\"demo-nginx.*\"}[5m])",
+            "refId": "A",
+            "legendFormat": "{{ pod }}"
+          }
+        ]
+      },
+      {
+        "title": "Memory Usage - Demo NGINX Pods",
+        "type": "timeseries",
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+        "targets": [
+          {
+            "expr": "container_memory_usage_bytes{namespace=\"demo\",pod=~\"demo-nginx.*\"}",
+            "refId": "A",
+            "legendFormat": "{{ pod }}"
+          }
+        ]
+      },
+      {
+        "title": "Network I/O - Demo NGINX",
+        "type": "timeseries",
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 12},
+        "targets": [
+          {
+            "expr": "rate(container_network_receive_bytes_total{namespace=\"demo\"}[5m])",
+            "refId": "A",
+            "legendFormat": "Rx {{ pod }}"
+          },
+          {
+            "expr": "rate(container_network_transmit_bytes_total{namespace=\"demo\"}[5m])",
+            "refId": "B",
+            "legendFormat": "Tx {{ pod }}"
+          }
+        ]
+      }
+    ],
+    "version": 1,
+    "refresh": "30s"
+  }
+}
